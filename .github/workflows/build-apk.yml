@@ -30,21 +30,28 @@ jobs:
 
       - name: Extract V6 shared project
         run: |
-          ZIP_FILE="fdm_android_ready.zip"
+          ZIP_FILE="fdm_android_ready_FIX_FIREBASE.zip"
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERRORE: fdm_android_ready.zip non trovato nella radice del ramo"
+            echo "ERRORE: $ZIP_FILE non trovato nella radice del ramo"
             ls -la
             exit 1
           fi
           mkdir extracted
           unzip -q "$ZIP_FILE" -d extracted
-          PROJECT_DIR="extracted/fdm_android_ready"
-          if [ ! -f "$PROJECT_DIR/settings.gradle" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "ERRORE: struttura del progetto V6 non valida"
-            find extracted -maxdepth 5 -type f | head -100
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERRORE: settings.gradle non trovato nell'archivio"
+            find extracted -maxdepth 6 -type f | head -100
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERRORE: app/build.gradle non trovato in $PROJECT_DIR"
+            find extracted -maxdepth 6 -type f | head -100
             exit 1
           fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Progetto trovato in: $PROJECT_DIR"
 
       - name: Build V6 APK
         run: |
@@ -55,5 +62,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: FIRE-DOOR-MANAGER-V6-CONDIVISA-APK
-          path: extracted/fdm_android_ready/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
