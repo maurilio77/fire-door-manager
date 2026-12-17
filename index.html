@@ -50,8 +50,69 @@ function mediaFree(value){if(Array.isArray(value))return value.map(mediaFree);if
 function mergeLocalMedia(remote,local){if(Array.isArray(remote)){return remote.map((r)=>{const l=Array.isArray(local)?local.find(x=>x&&r&&x.id===r.id):null;return mergeLocalMedia(r,l)})}if(remote&&typeof remote==='object'){const out={...remote};if(local&&typeof local==='object'){for(const k of ['photo','photos','signature'])if(local[k]!==undefined)out[k]=local[k];for(const k of Object.keys(out))if(k!=='photo'&&k!=='photos'&&k!=='signature')out[k]=mergeLocalMedia(out[k],local[k])}return out}return remote}
 function scheduleCloudSave(){if(!currentUser||!cloudReady||applyingCloud)return;clearTimeout(cloudTimer);cloudTimer=setTimeout(pushCloud,1200)}
 async function pushCloud(){if(!currentUser||!cloudReady||applyingCloud)return;try{const ref=cloud.collection('shared').doc('main');const payload=mediaFree(db);let nextRevision=cloudRevision;await cloud.runTransaction(async tx=>{const snap=await tx.get(ref);const remoteRevision=snap.exists?(snap.data().revision||0):0;if(remoteRevision!==cloudRevision)throw new Error('CONFLICT: archivio modificato da un altro manutentore. I dati locali sono conservati; aggiorna l’archivio prima di riprovare.');nextRevision=remoteRevision+1;tx.set(ref,{payload,revision:nextRevision,updatedAt:firebase.firestore.FieldValue.serverTimestamp(),updatedBy:currentUser.uid},{merge:true})});cloudRevision=nextRevision;localDirty=false;$('savedInfo').innerHTML='<small>✓ Dati sincronizzati · '+new Date().toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'})+'</small>'}catch(e){$('savedInfo').innerHTML='<small style="color:#bd4141">'+esc(e.message)+'</small>'}}
-async function startCloud(){if(unsubscribeCloud)unsubscribeCloud();const profile=await cloud.collection('users').doc(currentUser.uid).get();if(!profile.exists||profile.data().active!==true){await auth.signOut();throw new Error('Account non ancora abilitato. Chiedi all’amministratore di attivarlo.')}const role=profile.data().role||'technician';$('savedInfo').innerHTML='<small>Connesso · '+esc(profile.data().displayName||currentUser.email)+' ('+esc(role)+')</small>';const ref=cloud.collection('shared').doc('main');const snap=await ref.get();cloudRevision=snap.exists?(snap.data().revision||0):0;if(!snap.exists||!snap.data().payload){cloudReady=true;await pushCloud()}else{const remote=snap.data().payload;const localHasData=(db.buildings.length+db.doors.length+db.inspections.length+db.issues.length)>0;const remoteHasData=(remote.buildings?.length+remote.doors?.length+remote.inspections?.length+remote.issues?.length)>0;if(localHasData&&remoteHasData){const uploadLocal=confirm('Sono presenti dati sia su questo dispositivo sia nell’archivio condiviso.\n\nOK = carica i dati locali nell’archivio condiviso.\nANNULLA = scarica l’archivio condiviso su questo dispositivo.\n\nPrima di scegliere, assicurati di avere un backup.');if(uploadLocal){cloudReady=true;await pushCloud()}else{applyingCloud=true;db={...fresh(),...mergeLocalMedia(remote,db)};localStorage.setItem(KEY,JSON.stringify(db));applyingCloud=false;cloudReady=true;render()}}else if(localHasData&&!remoteHasData){cloudReady=true;await pushCloud()}else{applyingCloud=true;db={...fresh(),...mergeLocalMedia(remote,db)};localStorage.setItem(KEY,JSON.stringify(db));applyingCloud=false;cloudReady=true;render()}}
-unsubscribeCloud=ref.onSnapshot(s=>{if(!cloudReady||!s.exists||!s.data().payload)return;cloudRevision=s.data().revision||0;if(s.data().updatedBy===currentUser.uid)return;if(localDirty){$('savedInfo').innerHTML='<small style="color:#a96d13">Archivio aggiornato da un altro utente: i tuoi dati locali non sono stati sovrascritti. Esporta un backup e ricarica l’app prima di continuare.</small>';return}const remote=s.data().payload;applyingCloud=true;db={...fresh(),...mergeLocalMedia(remote,db)};localStorage.setItem(KEY,JSON.stringify(db));applyingCloud=false;render();$('savedInfo').innerHTML='<small>✓ Archivio aggiornato da un altro utente</small>'},e=>{$('savedInfo').innerHTML='<small style="color:#bd4141">Errore aggiornamento: '+esc(e.message)+'</small>'})}
+async function startCloud(){
+ if(unsubscribeCloud){unsubscribeCloud();unsubscribeCloud=null}
+ clearTimeout(cloudTimer);
+ cloudReady=false;
+ localDirty=false;
+
+ const profile=await cloud.collection('users').doc(currentUser.uid).get();
+ if(!profile.exists||profile.data().active!==true){
+  await auth.signOut();
+  throw new Error('Account non ancora abilitato. Chiedi all’amministratore di attivarlo.');
+ }
+
+ const role=profile.data().role||'technician';
+ $('savedInfo').innerHTML='<small>Connesso · '+esc(profile.data().displayName||currentUser.email)+' ('+esc(role)+')</small>';
+
+ const ref=cloud.collection('shared').doc('main');
+ const snap=await ref.get();
+ cloudRevision=snap.exists?(snap.data().revision||0):0;
+
+ // Firebase è la fonte principale: al login non si caricano mai dati locali sopra il cloud.
+ if(snap.exists&&snap.data().payload){
+  applyingCloud=true;
+  db={...fresh(),...mergeLocalMedia(snap.data().payload,db)};
+  localStorage.setItem(KEY,JSON.stringify(db));
+  applyingCloud=false;
+  localDirty=false;
+  cloudReady=true;
+  render();
+ }else{
+  // Archivio condiviso ancora vuoto: inizializza un archivio pulito.
+  applyingCloud=true;
+  db=fresh();
+  localStorage.setItem(KEY,JSON.stringify(db));
+  applyingCloud=false;
+  localDirty=false;
+  cloudReady=true;
+  await pushCloud();
+ }
+
+ unsubscribeCloud=ref.onSnapshot(s=>{
+  if(!cloudReady||!s.exists||!s.data().payload)return;
+  const incomingRevision=s.data().revision||0;
+  if(s.data().updatedBy===currentUser.uid){
+   cloudRevision=incomingRevision;
+   return;
+  }
+  if(localDirty){
+   $('savedInfo').innerHTML='<small style="color:#a96d13">Archivio aggiornato da un altro utente: sincronizzazione sospesa per evitare sovrascritture. Ricarica l’app prima di continuare.</small>';
+   return;
+  }
+  cloudRevision=incomingRevision;
+  const remote=s.data().payload;
+  applyingCloud=true;
+  db={...fresh(),...mergeLocalMedia(remote,db)};
+  localStorage.setItem(KEY,JSON.stringify(db));
+  applyingCloud=false;
+  localDirty=false;
+  render();
+  $('savedInfo').innerHTML='<small>✓ Archivio aggiornato da un altro utente</small>';
+ },e=>{
+  $('savedInfo').innerHTML='<small style="color:#bd4141">Errore aggiornamento: '+esc(e.message)+'</small>';
+ });
+}
 $('loginForm').addEventListener('submit',async e=>{e.preventDefault();setLoginError('');try{await auth.signInWithEmailAndPassword($('loginEmail').value.trim(),$('loginPassword').value)}catch(err){setLoginError('Accesso non riuscito: '+err.message)}});
 try{fbApp=firebase.initializeApp(firebaseConfig);auth=firebase.auth();cloud=firebase.firestore();auth.onAuthStateChanged(async user=>{currentUser=user;cloudReady=false;if(unsubscribeCloud){unsubscribeCloud();unsubscribeCloud=null}if(!user){$('authGate').style.display='flex';$('savedInfo').innerHTML='<small>Accesso richiesto</small>';return}$('authGate').style.display='none';try{await startCloud()}catch(e){setLoginError(e.message);$('authGate').style.display='flex'}})}catch(e){$('loginError').textContent='Impossibile inizializzare Firebase. Verifica la connessione.'}
 
